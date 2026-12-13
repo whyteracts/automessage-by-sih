@@ -176,9 +176,8 @@ public class AutoMessageMod implements ClientModInitializer {
         } catch (IOException ignored) {}
     }
 
-    // ===== Чтение здоровья из разных источников =====
+    // ===== Запасные источники здоровья =====
 
-    /** Все текстовые строки боковой панели. */
     private List<String> sidebarLines(Scoreboard sb) {
         List<String> lines = new ArrayList<>();
         try {
@@ -192,7 +191,6 @@ public class AutoMessageMod implements ClientModInitializer {
         return lines;
     }
 
-    /** Из строк боковой панели достаём пары "ник -> хп". */
     private Map<String, Float> parseSidebar(List<String> lines) {
         Map<String, Float> map = new HashMap<>();
         for (String s : lines) {
@@ -206,7 +204,6 @@ public class AutoMessageMod implements ClientModInitializer {
         return map;
     }
 
-    /** Значение под ником, если этот счётчик похож на здоровье. */
     private Float belowNameHealth(Scoreboard sb, AbstractClientPlayerEntity p) {
         try {
             ScoreboardObjective obj = sb.getObjectiveForSlot(ScoreboardDisplaySlot.BELOW_NAME);
@@ -239,15 +236,10 @@ public class AutoMessageMod implements ClientModInitializer {
         if (!enabled) return;
 
         Scoreboard sb = client.world.getScoreboard();
-        List<String> lines = sidebarLines(sb);
-        Map<String, Float> sidebarHp = parseSidebar(lines);
+        Map<String, Float> sidebarHp = parseSidebar(sidebarLines(sb));
 
         boolean printDebug = debug && ++debugTicks >= DEBUG_INTERVAL_TICKS;
-        if (printDebug) {
-            debugTicks = 0;
-            client.player.sendMessage(Text.literal("§7[AM debug] строк в боковой панели: " + lines.size()
-                    + (lines.isEmpty() ? "" : " | " + String.join(" / ", lines))), false);
-        }
+        if (printDebug) debugTicks = 0;
 
         long now = System.currentTimeMillis();
         double maxDistSq = RANGE * RANGE;
@@ -258,21 +250,27 @@ public class AutoMessageMod implements ClientModInitializer {
             String nick = p.getGameProfile().name();
             UUID id = p.getUuid();
 
-            // Выбираем источник здоровья по приоритету
-            Float hp = sidebarHp.get(nick.toLowerCase());
-            String source = "боковая панель";
-            if (hp == null) {
-                hp = belowNameHealth(sb, p);
-                source = "значение под ником";
-            }
-            if (hp == null) {
-                hp = p.getHealth();
-                source = "getHealth()";
+            // Главный источник: getHealth(). Он плавно меняется и точнее боковой панели.
+            // Запасные источники нужны, только если getHealth() показывает ровно 20+
+            // (сервер скрывает здоровье или игрок полностью здоров).
+            float real = p.getHealth();
+            float hp = real;
+            String source = "getHealth()";
+            if (real >= 20.0f) {
+                Float side = sidebarHp.get(nick.toLowerCase());
+                Float below = belowNameHealth(sb, p);
+                if (side != null) {
+                    hp = side;
+                    source = "боковая панель";
+                } else if (below != null) {
+                    hp = below;
+                    source = "значение под ником";
+                }
             }
 
             if (printDebug && client.player.squaredDistanceTo(p) <= maxDistSq) {
                 client.player.sendMessage(Text.literal("§7[AM debug] " + nick + ": " + hp
-                        + " (" + source + "), getHealth()=" + p.getHealth()), false);
+                        + " (" + source + "), getHealth()=" + real), false);
             }
 
             boolean low = p.isAlive() && hp > 0 && hp <= HP_THRESHOLD;
@@ -289,7 +287,7 @@ public class AutoMessageMod implements ClientModInitializer {
             Long last = lastSent.get(id);
             if (last != null && now - last < PLAYER_COOLDOWN_MS) continue;
 
-            sendTo(client, p);
+            sendTo(client, p, hp, source);
             inDanger.add(id);
             lastSent.put(id, now);
         }
@@ -304,12 +302,13 @@ public class AutoMessageMod implements ClientModInitializer {
         return deck.poll();
     }
 
-    private void sendTo(MinecraftClient client, AbstractClientPlayerEntity target) {
+    private void sendTo(MinecraftClient client, AbstractClientPlayerEntity target, float hp, String source) {
         String nick = target.getGameProfile().name();
         String text = nick + ", " + nextPhrase();
         client.getNetworkHandler().sendChatMessage(text);
         if (debug) {
-            client.player.sendMessage(Text.literal("§a[AM debug] отправлено: " + text), false);
+            client.player.sendMessage(Text.literal("§a[AM debug] отправлено (" + hp + " HP, "
+                    + source + "): " + text), false);
         }
     }
 }
