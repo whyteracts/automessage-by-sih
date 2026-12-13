@@ -11,6 +11,12 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.command.CommandSource;
+import net.minecraft.scoreboard.ReadableScoreboardScore;
+import net.minecraft.scoreboard.Scoreboard;
+import net.minecraft.scoreboard.ScoreboardDisplaySlot;
+import net.minecraft.scoreboard.ScoreboardEntry;
+import net.minecraft.scoreboard.ScoreboardObjective;
+import net.minecraft.scoreboard.Team;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
@@ -19,6 +25,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AutoMessageMod implements ClientModInitializer {
 
@@ -26,6 +34,12 @@ public class AutoMessageMod implements ClientModInitializer {
     private static final float HP_THRESHOLD = 4.0f;          // 4 HP = 2 сердечка
     private static final double RANGE = 40.0;                // радиус слежения, блоков
     private static final long PLAYER_COOLDOWN_MS = 30_000;   // одному игроку не чаще раза в 30 сек
+    private static final int DEBUG_INTERVAL_TICKS = 40;      // как часто писать диагностику
+
+    // Строка боковой панели вида "ник: 2 хп"
+    private static final Pattern HP_LINE = Pattern.compile(
+            "([A-Za-z0-9_]{3,16})\\s*[:\\-]\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:хп|hp|xp|❤|♥)",
+            Pattern.CASE_INSENSITIVE);
 
     // ===== Фразы =====
     private static final List<String> PHRASES = List.of(
@@ -82,6 +96,8 @@ public class AutoMessageMod implements ClientModInitializer {
     private final Deque<String> deck = new ArrayDeque<>();
     private Path friendsFile;
     private boolean enabled = true;
+    private boolean debug = false;
+    private int debugTicks = 0;
 
     @Override
     public void onInitializeClient() {
@@ -96,41 +112,51 @@ public class AutoMessageMod implements ClientModInitializer {
         registerCommands();
     }
 
+    // ===== Команды =====
     private void registerCommands() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                dispatcher.register(ClientCommandManager.literal("amfriend")
-                        .then(ClientCommandManager.literal("add")
-                                .then(ClientCommandManager.argument("nick", StringArgumentType.word())
-                                        .suggests((ctx, b) -> CommandSource.suggestMatching(
-                                                ctx.getSource().getPlayerNames(), b))
-                                        .executes(ctx -> {
-                                            String nick = StringArgumentType.getString(ctx, "nick");
-                                            boolean added = friends.add(nick.toLowerCase());
-                                            saveFriends();
-                                            ctx.getSource().sendFeedback(Text.literal(added
-                                                    ? "§a[AutoMessage] " + nick + " добавлен в друзья"
-                                                    : "§e[AutoMessage] " + nick + " уже в списке"));
-                                            return 1;
-                                        })))
-                        .then(ClientCommandManager.literal("remove")
-                                .then(ClientCommandManager.argument("nick", StringArgumentType.word())
-                                        .suggests((ctx, b) -> CommandSource.suggestMatching(friends, b))
-                                        .executes(ctx -> {
-                                            String nick = StringArgumentType.getString(ctx, "nick");
-                                            boolean removed = friends.remove(nick.toLowerCase());
-                                            saveFriends();
-                                            ctx.getSource().sendFeedback(Text.literal(removed
-                                                    ? "§c[AutoMessage] " + nick + " удалён из друзей"
-                                                    : "§e[AutoMessage] " + nick + " не найден в списке"));
-                                            return 1;
-                                        })))
-                        .then(ClientCommandManager.literal("list")
-                                .executes(ctx -> {
-                                    ctx.getSource().sendFeedback(Text.literal(friends.isEmpty()
-                                            ? "§e[AutoMessage] Список друзей пуст"
-                                            : "§a[AutoMessage] Друзья: §f" + String.join(", ", friends)));
-                                    return 1;
-                                }))));
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(ClientCommandManager.literal("amdebug")
+                    .executes(ctx -> {
+                        debug = !debug;
+                        ctx.getSource().sendFeedback(Text.literal("§e[AutoMessage] Диагностика: "
+                                + (debug ? "§aВКЛ" : "§cВЫКЛ")));
+                        return 1;
+                    }));
+
+            dispatcher.register(ClientCommandManager.literal("amfriend")
+                    .then(ClientCommandManager.literal("add")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .suggests((ctx, b) -> CommandSource.suggestMatching(
+                                            ctx.getSource().getPlayerNames(), b))
+                                    .executes(ctx -> {
+                                        String nick = StringArgumentType.getString(ctx, "nick");
+                                        boolean added = friends.add(nick.toLowerCase());
+                                        saveFriends();
+                                        ctx.getSource().sendFeedback(Text.literal(added
+                                                ? "§a[AutoMessage] " + nick + " добавлен в друзья"
+                                                : "§e[AutoMessage] " + nick + " уже в списке"));
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("remove")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .suggests((ctx, b) -> CommandSource.suggestMatching(friends, b))
+                                    .executes(ctx -> {
+                                        String nick = StringArgumentType.getString(ctx, "nick");
+                                        boolean removed = friends.remove(nick.toLowerCase());
+                                        saveFriends();
+                                        ctx.getSource().sendFeedback(Text.literal(removed
+                                                ? "§c[AutoMessage] " + nick + " удалён из друзей"
+                                                : "§e[AutoMessage] " + nick + " не найден в списке"));
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("list")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Text.literal(friends.isEmpty()
+                                        ? "§e[AutoMessage] Список друзей пуст"
+                                        : "§a[AutoMessage] Друзья: §f" + String.join(", ", friends)));
+                                return 1;
+                            })));
+        });
     }
 
     private void loadFriends() {
@@ -150,6 +176,53 @@ public class AutoMessageMod implements ClientModInitializer {
         } catch (IOException ignored) {}
     }
 
+    // ===== Чтение здоровья из разных источников =====
+
+    /** Все текстовые строки боковой панели. */
+    private List<String> sidebarLines(Scoreboard sb) {
+        List<String> lines = new ArrayList<>();
+        try {
+            ScoreboardObjective obj = sb.getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
+            if (obj == null) return lines;
+            for (ScoreboardEntry e : sb.getScoreboardEntries(obj)) {
+                Text line = Team.decorateName(sb.getScoreHolderTeam(e.owner()), e.name());
+                lines.add(line.getString());
+            }
+        } catch (Throwable ignored) {}
+        return lines;
+    }
+
+    /** Из строк боковой панели достаём пары "ник -> хп". */
+    private Map<String, Float> parseSidebar(List<String> lines) {
+        Map<String, Float> map = new HashMap<>();
+        for (String s : lines) {
+            Matcher m = HP_LINE.matcher(s);
+            while (m.find()) {
+                try {
+                    map.put(m.group(1).toLowerCase(), Float.parseFloat(m.group(2).replace(',', '.')));
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return map;
+    }
+
+    /** Значение под ником, если этот счётчик похож на здоровье. */
+    private Float belowNameHealth(Scoreboard sb, AbstractClientPlayerEntity p) {
+        try {
+            ScoreboardObjective obj = sb.getObjectiveForSlot(ScoreboardDisplaySlot.BELOW_NAME);
+            if (obj == null) return null;
+            String title = obj.getDisplayName().getString().toLowerCase();
+            boolean looksLikeHealth = title.contains("❤") || title.contains("♥") || title.contains("hp")
+                    || title.contains("хп") || title.contains("health") || title.contains("здоров");
+            if (!looksLikeHealth) return null;
+            ReadableScoreboardScore score = sb.getScore(p, obj);
+            return score == null ? null : (float) score.getScore();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ===== Основная логика =====
     private void onTick(MinecraftClient client) {
         if (client.player == null || client.world == null || client.getNetworkHandler() == null) {
             inDanger.clear();
@@ -165,14 +238,43 @@ public class AutoMessageMod implements ClientModInitializer {
 
         if (!enabled) return;
 
+        Scoreboard sb = client.world.getScoreboard();
+        List<String> lines = sidebarLines(sb);
+        Map<String, Float> sidebarHp = parseSidebar(lines);
+
+        boolean printDebug = debug && ++debugTicks >= DEBUG_INTERVAL_TICKS;
+        if (printDebug) {
+            debugTicks = 0;
+            client.player.sendMessage(Text.literal("§7[AM debug] строк в боковой панели: " + lines.size()
+                    + (lines.isEmpty() ? "" : " | " + String.join(" / ", lines))), false);
+        }
+
         long now = System.currentTimeMillis();
         double maxDistSq = RANGE * RANGE;
 
         for (AbstractClientPlayerEntity p : client.world.getPlayers()) {
             if (p == client.player) continue;
 
+            String nick = p.getGameProfile().name();
             UUID id = p.getUuid();
-            float hp = p.getHealth();
+
+            // Выбираем источник здоровья по приоритету
+            Float hp = sidebarHp.get(nick.toLowerCase());
+            String source = "боковая панель";
+            if (hp == null) {
+                hp = belowNameHealth(sb, p);
+                source = "значение под ником";
+            }
+            if (hp == null) {
+                hp = p.getHealth();
+                source = "getHealth()";
+            }
+
+            if (printDebug && client.player.squaredDistanceTo(p) <= maxDistSq) {
+                client.player.sendMessage(Text.literal("§7[AM debug] " + nick + ": " + hp
+                        + " (" + source + "), getHealth()=" + p.getHealth()), false);
+            }
+
             boolean low = p.isAlive() && hp > 0 && hp <= HP_THRESHOLD;
 
             if (!low) {
@@ -181,7 +283,7 @@ public class AutoMessageMod implements ClientModInitializer {
             }
 
             if (inDanger.contains(id)) continue;
-            if (friends.contains(p.getGameProfile().name().toLowerCase())) continue;
+            if (friends.contains(nick.toLowerCase())) continue;
             if (client.player.squaredDistanceTo(p) > maxDistSq) continue;
 
             Long last = lastSent.get(id);
@@ -204,6 +306,10 @@ public class AutoMessageMod implements ClientModInitializer {
 
     private void sendTo(MinecraftClient client, AbstractClientPlayerEntity target) {
         String nick = target.getGameProfile().name();
-        client.getNetworkHandler().sendChatMessage(nick + ", " + nextPhrase());
+        String text = nick + ", " + nextPhrase();
+        client.getNetworkHandler().sendChatMessage(text);
+        if (debug) {
+            client.player.sendMessage(Text.literal("§a[AM debug] отправлено: " + text), false);
+        }
     }
 }
