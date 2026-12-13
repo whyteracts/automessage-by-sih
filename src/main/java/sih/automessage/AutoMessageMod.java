@@ -33,7 +33,7 @@ public class AutoMessageMod implements ClientModInitializer {
     // ===== Настройки =====
     private static final float HP_THRESHOLD = 4.0f;          // 4 HP = 2 сердечка
     private static final double RANGE = 40.0;                // радиус слежения, блоков
-    private static final long PLAYER_COOLDOWN_MS = 30_000;   // одному игроку не чаще раза в 30 сек
+    private static final long PLAYER_COOLDOWN_MS = 5_000;   // одному игроку не чаще раза в 30 сек
     private static final int DEBUG_INTERVAL_TICKS = 40;      // как часто писать диагностику
 
     // Строка боковой панели вида "ник: 2 хп"
